@@ -1,0 +1,131 @@
+name: Render Single Composition (Remotion Matrix)
+
+on:
+  workflow_dispatch:
+    inputs:
+      remotion_composition_id:
+        description: "Composition ID dari src/Root.tsx"
+        required: true
+        type: choice
+        default: "ChernobylPart01"
+        options:
+          - ChernobylPortrait
+          - ChernobylLandscape
+          - ChernobylPart01
+          - ChernobylPart02
+          - ChernobylPart03
+          - ChernobylPart04
+          - ChernobylPart05
+          - ChernobylPart06
+          - ChernobylPart07
+      num_of_workers:
+        description: "Jumlah worker paralel (4 sampai 20)"
+        required: true
+        type: choice
+        default: "10"
+        options:
+          - "4"
+          - "8"
+          - "10"
+          - "15"
+          - "20"
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.calc.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: calc
+        run: |
+          python3 - << 'EOF'
+          import json, math, os
+          comp = "${{ inputs.remotion_composition_id }}"
+          workers = int("${{ inputs.num_of_workers }}")
+          ts = json.load(open("src/data/cue_sheet_timesheet.json", encoding="utf-8"))
+          fps = ts.get("fps", 30)
+          if comp in ("ChernobylPortrait", "ChernobylLandscape"):
+              total_frames = math.ceil(ts["total_duration_sec"] * fps)
+          else:
+              pnum = int(comp.replace("ChernobylPart", ""))
+              part = next(p for p in ts["parts"] if p["part"] == pnum)
+              total_frames = round((part["end_sec"] - part["start_sec"]) * fps)
+          workers = max(1, min(workers, total_frames))
+          chunk_size = math.ceil(total_frames / workers)
+          chunks = [{"idx": f"{i:02d}", "frames": f"{i*chunk_size}-{min(total_frames-1, (i+1)*chunk_size-1)}"} for i in range(workers) if i*chunk_size < total_frames]
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write("matrix=" + json.dumps({"include": chunks}) + "\n")
+          EOF
+
+  render-chunks:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y libnss3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libasound2t64 ffmpeg
+      - run: npm install --no-audit --no-fund
+      - run: |
+          mkdir -p chunks
+          npx remotion render src/index.ts ${{ inputs.remotion_composition_id }} chunks/part_${{ matrix.idx }}.mp4 --frames=${{ matrix.frames }} --muted --crf=23 --concurrency=4 --log=error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: chunk-${{ inputs.remotion_composition_id }}-${{ matrix.idx }}
+          path: chunks/part_${{ matrix.idx }}.mp4
+          retention-days: 1
+
+  render-audio:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y libnss3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libasound2t64 ffmpeg
+      - run: npm install --no-audit --no-fund
+      - run: |
+          mkdir -p audio_out
+          npx remotion render src/index.ts ${{ inputs.remotion_composition_id }} audio_out/audio.m4a --audio-only --audio-bitrate=128k --log=error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: audio-${{ inputs.remotion_composition_id }}
+          path: audio_out/audio.m4a
+          retention-days: 1
+
+  merge-final:
+    needs: [render-chunks, render-audio]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: chunk-${{ inputs.remotion_composition_id }}-*
+          path: chunks
+          merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: audio-${{ inputs.remotion_composition_id }}
+          path: audio_out
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: |
+          mkdir -p out
+          ls -1 chunks/part_*.mp4 | sort | sed "s/^/file '/;s/$/'/" > concat.txt
+          ffmpeg -y -f concat -safe 0 -i concat.txt -i audio_out/audio.m4a -c:v copy -c:a copy -movflags +faststart out/${{ inputs.remotion_composition_id }}.mp4
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.remotion_composition_id }}.mp4
+          path: out/${{ inputs.remotion_composition_id }}.mp4
+          retention-days: 14

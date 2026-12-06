@@ -1,0 +1,213 @@
+name: Render All 9 Videos (Full + Part 01-07)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  plan-full:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.calc.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: calc
+        run: |
+          python3 - << 'EOF'
+          import json, math, os
+          ts = json.load(open("src/data/cue_sheet_timesheet.json", encoding="utf-8"))
+          fps = ts.get("fps", 30)
+          total_frames = math.ceil(ts["total_duration_sec"] * fps)
+          workers = 6
+          chunk_size = math.ceil(total_frames / workers)
+          chunks = [{"idx": f"{i:02d}", "frames": f"{i*chunk_size}-{min(total_frames-1, (i+1)*chunk_size-1)}"} for i in range(workers) if i*chunk_size < total_frames]
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write("matrix=" + json.dumps({"include": chunks}) + "\n")
+          EOF
+
+  render-portrait-chunks:
+    needs: plan-full
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.plan-full.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y libnss3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libasound2t64 ffmpeg
+      - run: npm install --no-audit --no-fund
+      - run: |
+          mkdir -p chunks
+          npx remotion render src/index.ts ChernobylPortrait chunks/part_${{ matrix.idx }}.mp4 --frames=${{ matrix.frames }} --muted --crf=23 --concurrency=4 --log=error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: chunk-ChernobylPortrait-${{ matrix.idx }}
+          path: chunks/part_${{ matrix.idx }}.mp4
+          retention-days: 1
+
+  render-portrait-audio:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y libnss3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libasound2t64 ffmpeg
+      - run: npm install --no-audit --no-fund
+      - run: |
+          mkdir -p audio_out
+          npx remotion render src/index.ts ChernobylPortrait audio_out/audio.m4a --audio-only --audio-bitrate=128k --log=error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: audio-ChernobylPortrait
+          path: audio_out/audio.m4a
+          retention-days: 1
+
+  merge-portrait:
+    needs: [render-portrait-chunks, render-portrait-audio]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: chunk-ChernobylPortrait-*
+          path: chunks
+          merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: audio-ChernobylPortrait
+          path: audio_out
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: |
+          mkdir -p out
+          ls -1 chunks/part_*.mp4 | sort | sed "s/^/file '/;s/$/'/" > concat.txt
+          ffmpeg -y -f concat -safe 0 -i concat.txt -i audio_out/audio.m4a -c:v copy -c:a copy -movflags +faststart out/Chernobyl_1986_Portrait_9x16.mp4
+      - uses: actions/upload-artifact@v4
+        with:
+          name: 01-Chernobyl_1986_Portrait_9x16
+          path: out/Chernobyl_1986_Portrait_9x16.mp4
+          retention-days: 14
+
+  render-landscape-chunks:
+    needs: plan-full
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.plan-full.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y libnss3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libasound2t64 ffmpeg
+      - run: npm install --no-audit --no-fund
+      - run: |
+          mkdir -p chunks
+          npx remotion render src/index.ts ChernobylLandscape chunks/part_${{ matrix.idx }}.mp4 --frames=${{ matrix.frames }} --muted --crf=23 --concurrency=4 --log=error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: chunk-ChernobylLandscape-${{ matrix.idx }}
+          path: chunks/part_${{ matrix.idx }}.mp4
+          retention-days: 1
+
+  render-landscape-audio:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y libnss3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libasound2t64 ffmpeg
+      - run: npm install --no-audit --no-fund
+      - run: |
+          mkdir -p audio_out
+          npx remotion render src/index.ts ChernobylLandscape audio_out/audio.m4a --audio-only --audio-bitrate=128k --log=error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: audio-ChernobylLandscape
+          path: audio_out/audio.m4a
+          retention-days: 1
+
+  merge-landscape:
+    needs: [render-landscape-chunks, render-landscape-audio]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: chunk-ChernobylLandscape-*
+          path: chunks
+          merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: audio-ChernobylLandscape
+          path: audio_out
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: |
+          mkdir -p out
+          ls -1 chunks/part_*.mp4 | sort | sed "s/^/file '/;s/$/'/" > concat.txt
+          ffmpeg -y -f concat -safe 0 -i concat.txt -i audio_out/audio.m4a -c:v copy -c:a copy -movflags +faststart out/Chernobyl_1986_Landscape_16x9.mp4
+      - uses: actions/upload-artifact@v4
+        with:
+          name: 02-Chernobyl_1986_Landscape_16x9
+          path: out/Chernobyl_1986_Landscape_16x9.mp4
+          retention-days: 14
+
+  render-all-parts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: ChernobylPart01
+            out: Chernobyl_1986_Part_01.mp4
+            art: 03-Chernobyl_1986_Part_01
+          - id: ChernobylPart02
+            out: Chernobyl_1986_Part_02.mp4
+            art: 04-Chernobyl_1986_Part_02
+          - id: ChernobylPart03
+            out: Chernobyl_1986_Part_03.mp4
+            art: 05-Chernobyl_1986_Part_03
+          - id: ChernobylPart04
+            out: Chernobyl_1986_Part_04.mp4
+            art: 06-Chernobyl_1986_Part_04
+          - id: ChernobylPart05
+            out: Chernobyl_1986_Part_05.mp4
+            art: 07-Chernobyl_1986_Part_05
+          - id: ChernobylPart06
+            out: Chernobyl_1986_Part_06.mp4
+            art: 08-Chernobyl_1986_Part_06
+          - id: ChernobylPart07
+            out: Chernobyl_1986_Part_07.mp4
+            art: 09-Chernobyl_1986_Part_07
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y libnss3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libasound2t64 ffmpeg
+      - run: npm install --no-audit --no-fund
+      - run: |
+          mkdir -p out
+          npx remotion render src/index.ts ${{ matrix.id }} out/${{ matrix.out }} --crf=23 --audio-bitrate=128k --concurrency=4 --log=error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.art }}
+          path: out/${{ matrix.out }}
+          retention-days: 14
